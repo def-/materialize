@@ -20,6 +20,12 @@ set -euo pipefail
 # kill would lose all data written since the container started.
 export MZ_EAT_MY_DATA=0
 
+# LazyFS holds a descriptor for every file open through the mount, and
+# Postgres alone exceeds the default soft limit of 1024. Out of descriptors,
+# LazyFS acknowledges fsync without writing anything: it marks the cached data
+# clean and then ignores the failed open of the backing file.
+ulimit -n "$(ulimit -Hn)"
+
 # Single-threaded (-s), because concurrent file operations race in LazyFS's
 # cache and crash or hang it (dsrhaslab/lazyfs#19). LazyFS prints a line per
 # truncate to stdout, which would flood the container log. Its own log goes to
