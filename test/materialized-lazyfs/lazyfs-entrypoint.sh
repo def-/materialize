@@ -26,7 +26,11 @@ export MZ_EAT_MY_DATA=0
 # the file set in lazyfs.toml.
 lazyfs /mzdata --config-path /etc/lazyfs.toml \
     -o modules=subdir -o subdir=/mzdata-lazyfs -f -s > /dev/null &
-until mountpoint -q /mzdata; do
+# NOTE: `mountpoint /mzdata` is true before LazyFS is up, since the volume is
+# mounted there too. Postgres changes into its data directory at startup and
+# uses relative paths from then on, so starting it early puts all its I/O on
+# the volume underneath, out of LazyFS's reach.
+until grep -qs " /mzdata fuse.lazyfs " /proc/mounts; do
     # Fails, and so exits the script, once LazyFS has died.
     kill -0 $!
     sleep 0.1
