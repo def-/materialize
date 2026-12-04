@@ -94,8 +94,8 @@ use itertools::Itertools;
 use mz_expr::func::variadic::And;
 use mz_expr::visit::{Visit, VisitChildren};
 use mz_expr::{
-    AggregateExpr, AggregateFunc, Columns, Id, JoinInputMapper, LocalId, MirRelationExpr,
-    MirScalarExpr, RECURSION_LIMIT, TableFunc, UnaryFunc, VariadicFunc, func,
+    AggregateFunc, Columns, Id, JoinInputMapper, LocalId, MirRelationExpr, MirScalarExpr,
+    RECURSION_LIMIT, TableFunc, UnaryFunc, VariadicFunc, func,
 };
 use mz_ore::soft_assert_eq_no_log;
 use mz_ore::stack::{CheckedRecursion, RecursionGuard};
@@ -1170,13 +1170,17 @@ impl PredicatePushdown {
         table_func: &TableFunc,
         exprs: &[MirScalarExpr],
     ) {
-        // The shape that `window_func_applied_to` in `mz_sql::plan::lowering` builds.
-        let (TableFunc::UnnestList { .. }, [MirScalarExpr::Column(list_col, _)]) =
-            (table_func, exprs)
-        else {
+        use MirScalarExpr::{CallUnary, CallVariadic, Column};
+        use VariadicFunc::{ListCreate, RecordCreate};
+        // The shape that `window_func_applied_to` in `mz_sql::plan::lowering` builds. The
+        // aggregate's argument is `row(<payload>, <order by exprs>...)`, where the payload is
+        // `list[<original row>]` for ranking functions and `row(<original row>, <args>)` for the
+        // others.
+        let (TableFunc::UnnestList { .. }, [Column(list_col, _)]) = (table_func, exprs) else {
             return;
         };
-        let elem_col = input.arity();
+        let original_row = MirScalarExpr::column(input.arity())
+            .call_unary(UnaryFunc::RecordGet(func::RecordGet(1)));
         let (reduce, list_col) = match input {
             MirRelationExpr::Project { input, outputs } => (&mut **input, outputs[*list_col]),
             reduce => (reduce, *list_col),
@@ -1193,38 +1197,65 @@ impl PredicatePushdown {
         if aggregates.len() != 1 || list_col != group_key.len() {
             return;
         }
-        let Some(row_fields) = Self::window_func_original_row(&aggregates[0]) else {
+        let CallVariadic {
+            func: RecordCreate(_),
+            exprs: agg_args,
+        } = &aggregates[0].expr
+        else {
+            return;
+        };
+        let Some(CallVariadic {
+            func: payload_func,
+            exprs: payload,
+        }) = agg_args.first()
+        else {
+            return;
+        };
+        let row = match (&aggregates[0].func, payload_func, &payload[..]) {
+            (
+                AggregateFunc::RowNumber { .. }
+                | AggregateFunc::Rank { .. }
+                | AggregateFunc::DenseRank { .. },
+                ListCreate(_),
+                [row],
+            ) => row,
+            (
+                AggregateFunc::LagLead { .. }
+                | AggregateFunc::FirstValue { .. }
+                | AggregateFunc::LastValue { .. }
+                | AggregateFunc::WindowAggregate { .. }
+                | AggregateFunc::FusedValueWindowFunc { .. }
+                | AggregateFunc::FusedWindowAggregate { .. },
+                RecordCreate(_),
+                [row, _],
+            ) => row,
+            _ => return,
+        };
+        let CallVariadic {
+            func: RecordCreate(_),
+            exprs: row_fields,
+        } = row
+        else {
             return;
         };
         let mut column_types = None;
         let mut push_down = Vec::new();
         predicates.retain(|predicate| {
-            if predicate.is_literal_err() {
-                return true;
-            }
-            let mut pushable = true;
+            let mut pushable = !predicate.is_literal_err();
             let mut new_predicate = predicate.clone();
             new_predicate.visit_mut_pre_post(
                 &mut |e| {
-                    // `record_get[c](record_get[1](#elem_col))` is field `c` of the original row.
-                    if let MirScalarExpr::CallUnary {
+                    if let CallUnary {
                         func: UnaryFunc::RecordGet(func::RecordGet(c)),
                         expr,
                     } = &*e
-                        && let MirScalarExpr::CallUnary {
-                            func: UnaryFunc::RecordGet(func::RecordGet(1)),
-                            expr,
-                        } = &**expr
-                        && let MirScalarExpr::Column(col, _) = **expr
-                        && col == elem_col
+                        && **expr == original_row
                         && let Some(key) = row_fields.get(*c).filter(|f| group_key.contains(f))
                     {
                         *e = key.clone();
                         return Some(vec![]);
                     }
-                    if let MirScalarExpr::Column(..) = e {
-                        pushable = false;
-                    }
+                    pushable &= !matches!(e, Column(..));
                     None
                 },
                 &mut |_| {},
@@ -1238,13 +1269,13 @@ impl PredicatePushdown {
                 let column_types: &[ReprColumnType] =
                     column_types.get_or_insert_with(|| reduce_input.typ().column_types);
                 new_predicate.visit_pre(&mut |e: &MirScalarExpr| {
-                    if let ReprScalarType::Numeric
-                    | ReprScalarType::Float32
-                    | ReprScalarType::Float64
-                    | ReprScalarType::Jsonb = e.typ(column_types).scalar_type
-                    {
-                        pushable = false;
-                    }
+                    pushable &= !matches!(
+                        e.typ(column_types).scalar_type,
+                        ReprScalarType::Numeric
+                            | ReprScalarType::Float32
+                            | ReprScalarType::Float64
+                            | ReprScalarType::Jsonb
+                    );
                 });
             }
             if pushable {
@@ -1254,56 +1285,6 @@ impl PredicatePushdown {
         });
         if !push_down.is_empty() {
             **reduce_input = reduce_input.take_dangerous().filter(push_down);
-        }
-    }
-
-    /// Returns the field expressions of the original row record that the window function
-    /// `aggregate` emits with each of its results, if `aggregate.expr` builds that record field
-    /// by field.
-    fn window_func_original_row(aggregate: &AggregateExpr) -> Option<&[MirScalarExpr]> {
-        // `aggregate.expr` is `row(<payload>, <order by exprs>...)`. The payload is
-        // `list[<original row>]` for ranking functions and `row(<original row>, <args>)` for the
-        // others.
-        let MirScalarExpr::CallVariadic {
-            func: VariadicFunc::RecordCreate(_),
-            exprs,
-        } = &aggregate.expr
-        else {
-            return None;
-        };
-        let Some(MirScalarExpr::CallVariadic {
-            func: payload_func,
-            exprs: payload,
-        }) = exprs.first()
-        else {
-            return None;
-        };
-        let original_row = match (&aggregate.func, payload_func, &payload[..]) {
-            (
-                AggregateFunc::RowNumber { .. }
-                | AggregateFunc::Rank { .. }
-                | AggregateFunc::DenseRank { .. },
-                VariadicFunc::ListCreate(_),
-                [row],
-            ) => row,
-            (
-                AggregateFunc::LagLead { .. }
-                | AggregateFunc::FirstValue { .. }
-                | AggregateFunc::LastValue { .. }
-                | AggregateFunc::WindowAggregate { .. }
-                | AggregateFunc::FusedValueWindowFunc { .. }
-                | AggregateFunc::FusedWindowAggregate { .. },
-                VariadicFunc::RecordCreate(_),
-                [row, _],
-            ) => row,
-            _ => return None,
-        };
-        match original_row {
-            MirScalarExpr::CallVariadic {
-                func: VariadicFunc::RecordCreate(_),
-                exprs,
-            } => Some(&exprs[..]),
-            _ => None,
         }
     }
 
