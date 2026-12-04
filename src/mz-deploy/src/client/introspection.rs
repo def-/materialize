@@ -16,7 +16,7 @@
 
 use crate::client::connection::{Client, IntrospectionClient};
 use crate::client::errors::ConnectionError;
-use crate::client::models::{Cluster, ClusterConfig, ClusterReplica, ObjectGrant};
+use crate::client::models::{Cluster, ClusterConfig, ClusterReplica, ObjectGrant, ObjectState};
 use crate::client::sql_placeholders;
 use crate::client::staging_suffix_like_pattern;
 use crate::client::{parse_create_cluster, quote_identifier};
@@ -959,48 +959,92 @@ pub(super) async fn get_network_policy_grants(
     get_named_object_grants(client, "mz_network_policies", name).await
 }
 
-/// Get privilege grants on a database object (table, source, secret, connection).
+/// Get the grants and comments of the database objects (tables, sources,
+/// secrets, connections) in `objects`, in one catalog query.
 ///
-/// `catalog_table` is the system catalog table name (e.g., `"mz_tables"`, `"mz_secrets"`).
-pub(super) async fn get_database_object_grants(
+/// `catalog_table` is the system catalog table name (e.g., `"mz_tables"`), and
+/// `object_type` the object type used in `mz_default_privileges`. Objects
+/// without grants or comments are absent from the result.
+pub(super) async fn get_database_object_states(
     client: &Client,
     catalog_table: &str,
-    database: &str,
-    schema: &str,
-    name: &str,
-) -> Result<Vec<ObjectGrant>, ConnectionError> {
+    object_type: &str,
+    objects: &BTreeSet<ObjectId>,
+) -> Result<BTreeMap<ObjectId, ObjectState>, ConnectionError> {
+    let mut states: BTreeMap<ObjectId, ObjectState> = BTreeMap::new();
+    if objects.is_empty() {
+        return Ok(states);
+    }
+    let fqn_map: BTreeMap<String, &ObjectId> = objects.iter().map(|o| (o.to_string(), o)).collect();
+    let params: Vec<&(dyn ToSql + Sync)> = fqn_map
+        .keys()
+        .map(|fqn| -> &(dyn ToSql + Sync) { fqn })
+        .collect();
+
     let query = format!(
         r#"
-        -- Locate the object by its fully-qualified name (database.schema.object)
-        -- using a 3-table join chain: catalog_table -> mz_schemas -> mz_databases.
-        -- Then explode the ACL bitmap into individual privilege rows.
-        WITH privilege AS (
-            SELECT mz_internal.mz_aclexplode(t.privileges).*, t.owner_id
-            FROM {} t
+        WITH obj AS (
+            SELECT
+                d.name || '.' || s.name || '.' || t.name AS fqn,
+                t.id, t.owner_id, t.privileges, t.schema_id, s.database_id
+            FROM {catalog_table} t
             JOIN mz_schemas s ON t.schema_id = s.id
             JOIN mz_databases d ON s.database_id = d.id
-            WHERE d.name = $1 AND s.name = $2 AND t.name = $3
+            WHERE d.name || '.' || s.name || '.' || t.name IN ({placeholders})
+        ),
+        privilege AS (
+            SELECT fqn, owner_id, mz_internal.mz_aclexplode(privileges).* FROM obj
         )
-        SELECT
-            grantee.name AS grantee,
-            p.privilege_type
-        FROM privilege AS p
-        JOIN mz_roles AS grantee ON p.grantee = grantee.id
-        WHERE grantee.name NOT IN ('none', 'mz_system', 'mz_support')
+        SELECT p.fqn, 'grant' AS kind, r.name AS key, p.privilege_type AS value
+        FROM privilege p
+        JOIN mz_roles r ON p.grantee = r.id
+        WHERE r.name NOT IN ('none', 'mz_system', 'mz_support')
           AND p.grantee != p.owner_id
+        UNION ALL
+        -- Grants that ALTER DEFAULT PRIVILEGES rules confer on the object: the
+        -- rules for its owner or PUBLIC ('p'), global or scoped to its database
+        -- and schema.
+        SELECT o.fqn, 'default', r.name, dp_priv.privilege_type
+        FROM obj o
+        JOIN mz_default_privileges dp
+            ON (dp.role_id = o.owner_id OR dp.role_id = 'p')
+            AND (dp.database_id IS NULL OR dp.database_id = o.database_id)
+            AND (dp.schema_id IS NULL OR dp.schema_id = o.schema_id)
+        CROSS JOIN LATERAL unnest(
+            mz_internal.mz_format_privileges(dp.privileges)
+        ) AS dp_priv(privilege_type)
+        JOIN mz_roles r ON dp.grantee = r.id
+        WHERE dp.object_type = '{object_type}'
+          AND r.name NOT IN ('none', 'mz_system', 'mz_support')
+        UNION ALL
+        SELECT o.fqn, 'comment', col.name, c.comment
+        FROM obj o
+        -- Roles, clusters, databases and schemas draw IDs from their own
+        -- allocators, so their comments can carry an item's ID.
+        JOIN mz_internal.mz_comments c ON c.id = o.id
+            AND c.object_type IN ('table', 'source', 'secret', 'connection')
+        -- object_sub_id is the column position of a column comment, NULL otherwise.
+        LEFT JOIN mz_columns col ON col.id = c.id AND col.position = c.object_sub_id
         "#,
-        catalog_table
+        placeholders = sql_placeholders(params.len()),
     );
 
-    let rows = client.query(&query, &[&database, &schema, &name]).await?;
-
-    Ok(rows
-        .iter()
-        .map(|row| ObjectGrant {
-            grantee: row.get("grantee"),
-            privilege_type: row.get("privilege_type"),
-        })
-        .collect())
+    for row in client.query(&query, &params).await? {
+        let fqn: String = row.get("fqn");
+        let state = states.entry(fqn_map[&fqn].clone()).or_default();
+        let grant = || ObjectGrant {
+            grantee: row.get("key"),
+            privilege_type: row.get("value"),
+        };
+        match row.get::<_, &str>("kind") {
+            "grant" => state.grants.push(grant()),
+            "default" => state.default_privileges.push(grant()),
+            _ => {
+                state.comments.insert(row.get("key"), row.get("value"));
+            }
+        }
+    }
+    Ok(states)
 }
 
 /// Get default privilege grants for a named infrastructure object (cluster, network policy).
@@ -1066,63 +1110,6 @@ pub(super) async fn get_default_privilege_grants_for_network_policy(
     name: &str,
 ) -> Result<Vec<ObjectGrant>, ConnectionError> {
     get_default_privilege_grants_for_named_object(client, "mz_network_policies", name, "type").await
-}
-
-/// Get default privilege grants for a database object (table, source, secret, connection).
-///
-/// Queries `mz_default_privileges` to find grants that would be auto-applied
-/// to the given object based on its owner, database, schema, and any PUBLIC
-/// default privileges. These grants should be protected from revocation.
-pub(super) async fn get_default_privilege_grants_for_database_object(
-    client: &Client,
-    catalog_table: &str,
-    database: &str,
-    schema: &str,
-    name: &str,
-    object_type: &str,
-) -> Result<Vec<ObjectGrant>, ConnectionError> {
-    let query = format!(
-        r#"
-        -- Query default privileges from ALTER DEFAULT PRIVILEGES rules
-        -- for a schema-qualified database object.
-        SELECT
-            grantee_role.name AS grantee,
-            dp_priv.privilege_type
-        FROM mz_default_privileges dp
-        -- Expand the privilege bitmap into individual privilege type strings.
-        CROSS JOIN LATERAL unnest(
-            mz_internal.mz_format_privileges(dp.privileges)
-        ) AS dp_priv(privilege_type)
-        -- Locate the object by FQN to determine its owner, database, and schema.
-        JOIN {} obj ON obj.name = $3
-        JOIN mz_schemas s ON obj.schema_id = s.id
-        JOIN mz_databases d ON s.database_id = d.id
-        JOIN mz_roles AS grantee_role ON dp.grantee = grantee_role.id
-        WHERE d.name = $1 AND s.name = $2
-          AND dp.object_type = $4
-          -- Match rules targeting the object's owner, or PUBLIC ('p') rules.
-          AND (dp.role_id = obj.owner_id OR dp.role_id = 'p')
-          -- Match both global rules (database_id IS NULL) and rules scoped to
-          -- this specific database. Global rules apply to all databases.
-          AND (dp.database_id IS NULL OR dp.database_id = d.id)
-          -- Same for schema: global or scoped to this specific schema.
-          AND (dp.schema_id IS NULL OR dp.schema_id = s.id)
-          AND grantee_role.name NOT IN ('none', 'mz_system', 'mz_support')
-        "#,
-        catalog_table
-    );
-
-    let rows = client
-        .query(&query, &[&database, &schema, &name, &object_type])
-        .await?;
-
-    Ok(rows
-        .iter()
-        .map(|row| ObjectGrant {
-            grantee: row.get("grantee"),
-            privilege_type: row.get("privilege_type"),
-        })
-        .collect())
 }
 
 /// Get the `CREATE CONNECTION` SQL for an existing connection.
@@ -1376,15 +1363,14 @@ impl IntrospectionClient<'_> {
         get_network_policy_grants(self.client, name).await
     }
 
-    /// Get privilege grants on a database object.
-    pub async fn get_database_object_grants(
+    /// Get the grants and comments of database objects.
+    pub async fn get_database_object_states(
         &self,
         catalog_table: &str,
-        database: &str,
-        schema: &str,
-        name: &str,
-    ) -> Result<Vec<ObjectGrant>, ConnectionError> {
-        get_database_object_grants(self.client, catalog_table, database, schema, name).await
+        object_type: &str,
+        objects: &BTreeSet<ObjectId>,
+    ) -> Result<BTreeMap<ObjectId, ObjectState>, ConnectionError> {
+        get_database_object_states(self.client, catalog_table, object_type, objects).await
     }
 
     /// Get the `CREATE CONNECTION` SQL for an existing connection.
@@ -1411,25 +1397,5 @@ impl IntrospectionClient<'_> {
         name: &str,
     ) -> Result<Vec<ObjectGrant>, ConnectionError> {
         get_default_privilege_grants_for_network_policy(self.client, name).await
-    }
-
-    /// Get default privilege grants for a database object.
-    pub async fn get_default_privilege_grants_for_database_object(
-        &self,
-        catalog_table: &str,
-        database: &str,
-        schema: &str,
-        name: &str,
-        object_type: &str,
-    ) -> Result<Vec<ObjectGrant>, ConnectionError> {
-        get_default_privilege_grants_for_database_object(
-            self.client,
-            catalog_table,
-            database,
-            schema,
-            name,
-            object_type,
-        )
-        .await
     }
 }
