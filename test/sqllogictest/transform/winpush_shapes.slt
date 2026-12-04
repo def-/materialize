@@ -1,0 +1,211 @@
+# Copyright Materialize, Inc. and contributors. All rights reserved.
+#
+# Use of this software is governed by the Business Source License
+# included in the LICENSE file at the root of this repository.
+#
+# As of the Change Date specified in that file, in accordance with
+# the Business Source License, use of this software will be governed
+# by the Apache License, Version 2.0.
+
+statement ok
+CREATE TABLE orders (id int, customer_id int, amount int, created_at int);
+
+statement ok
+CREATE INDEX orders_customer ON orders (customer_id);
+
+statement ok
+CREATE VIEW numbered AS
+SELECT id, customer_id, amount,
+  row_number() OVER (PARTITION BY customer_id ORDER BY created_at) AS rn,
+  lag(amount) OVER (PARTITION BY customer_id ORDER BY created_at) AS prev
+FROM orders;
+
+statement ok
+CREATE VIEW rn_only AS
+SELECT id, customer_id, row_number() OVER (PARTITION BY customer_id ORDER BY created_at) AS rn
+FROM orders;
+
+statement ok
+CREATE VIEW lag_only AS
+SELECT id, customer_id, lag(amount) OVER (PARTITION BY customer_id ORDER BY created_at) AS prev
+FROM orders;
+
+query T multiline
+EXPLAIN OPTIMIZED PLAN WITH (humanized expressions) AS VERBOSE TEXT FOR
+SELECT * FROM numbered WHERE customer_id = 42;
+----
+Explained Query:
+  Project (#3..=#5, #7, #6)
+    Map (record_get[1](#1), record_get[0](#2), record_get[1](#2), record_get[2](#2), record_get[5](#2), record_get[0](#1))
+      FlatMap unnest_list(#0{row_number})
+        Project (#1{row_number})
+          Reduce group_by=[record_get[1](record_get[1](#0))] aggregates=[row_number[order_by=[#0 asc nulls_last]](row(list[row(record_get[0](record_get[1](#0)), record_get[1](record_get[1](#0)), record_get[2](record_get[1](#0)), record_get[3](record_get[1](#0)), record_get[0](#0), record_get[0](#0))], record_get[3](record_get[1](#0))))]
+            Project (#1)
+              FlatMap unnest_list(#0{lag})
+                Reduce aggregates=[lag[order_by=[#0{id} asc nulls_last]](row(row(row(#0{id}, 42, #1{amount}, #2{created_at}), row(#1{amount}, 1, null)), #2{created_at}))]
+                  Project (#0{id}, #2{amount}, #3{created_at})
+                    ReadIndex on=materialize.public.orders orders_customer=[lookup value=(42)]
+
+Used Indexes:
+  - materialize.public.orders_customer (lookup)
+
+Target cluster: quickstart
+
+EOF
+
+query T multiline
+EXPLAIN OPTIMIZED PLAN WITH (humanized expressions) AS VERBOSE TEXT FOR
+SELECT * FROM rn_only WHERE customer_id = 42;
+----
+Explained Query:
+  Project (#3..=#5)
+    Map (record_get[1](#1), record_get[0](#2), record_get[1](#2), record_get[0](#1))
+      FlatMap unnest_list(#0{row_number})
+        Reduce aggregates=[row_number[order_by=[#0{id} asc nulls_last]](row(list[row(#0{id}, 42, #1{amount}, #2{created_at})], #2{created_at}))]
+          Project (#0{id}, #2{amount}, #3{created_at})
+            ReadIndex on=materialize.public.orders orders_customer=[lookup value=(42)]
+
+Used Indexes:
+  - materialize.public.orders_customer (lookup)
+
+Target cluster: quickstart
+
+EOF
+
+query T multiline
+EXPLAIN OPTIMIZED PLAN WITH (humanized expressions) AS VERBOSE TEXT FOR
+SELECT * FROM lag_only WHERE customer_id = 42;
+----
+Explained Query:
+  Project (#3..=#5)
+    Map (record_get[1](#1), record_get[0](#2), record_get[1](#2), record_get[0](#1))
+      FlatMap unnest_list(#0{lag})
+        Reduce aggregates=[lag[order_by=[#0{id} asc nulls_last]](row(row(row(#0{id}, 42, #1{amount}, #2{created_at}), row(#1{amount}, 1, null)), #2{created_at}))]
+          Project (#0{id}, #2{amount}, #3{created_at})
+            ReadIndex on=materialize.public.orders orders_customer=[lookup value=(42)]
+
+Used Indexes:
+  - materialize.public.orders_customer (lookup)
+
+Target cluster: quickstart
+
+EOF
+
+statement ok
+CREATE TABLE big (p int, o int);
+
+statement ok
+CREATE VIEW big_rn AS SELECT p, o, row_number() OVER (PARTITION BY p ORDER BY o) AS rn FROM big;
+
+query T multiline
+EXPLAIN OPTIMIZED PLAN WITH (humanized expressions) AS VERBOSE TEXT FOR
+SELECT * FROM big_rn WHERE p = 5;
+----
+Explained Query:
+  Project (#3..=#5)
+    Map (record_get[1](#1), record_get[0](#2), record_get[1](#2), record_get[0](#1))
+      FlatMap unnest_list(#0{row_number})
+        Reduce aggregates=[row_number[order_by=[#0{o} asc nulls_last]](row(list[row(5, #0{o})], #0{o}))]
+          Project (#1{o})
+            Filter (#0{p} = 5)
+              ReadStorage materialize.public.big
+
+Source materialize.public.big
+  filter=((#0{p} = 5))
+
+Target cluster: quickstart
+
+EOF
+
+statement ok
+CREATE MATERIALIZED VIEW big_mv AS SELECT * FROM big_rn WHERE p = 5;
+
+query T multiline
+EXPLAIN OPTIMIZED PLAN WITH (humanized expressions) AS VERBOSE TEXT FOR MATERIALIZED VIEW big_mv;
+----
+materialize.public.big_mv:
+  Project (#3..=#5)
+    Map (record_get[1](#1), record_get[0](#2), record_get[1](#2), record_get[0](#1))
+      FlatMap unnest_list(#0{row_number})
+        Reduce aggregates=[row_number[order_by=[#0{o} asc nulls_last]](row(list[row(5, #0{o})], #0{o}))]
+          Project (#1{o})
+            Filter (#0{p} = 5)
+              ReadStorage materialize.public.big
+
+Source materialize.public.big
+  filter=((#0{p} = 5))
+
+Target cluster: quickstart
+
+EOF
+
+statement ok
+CREATE VIEW big_filtered AS SELECT * FROM big_rn WHERE p = 5;
+
+statement ok
+CREATE INDEX big_filtered_idx ON big_filtered (o);
+
+query T multiline
+EXPLAIN OPTIMIZED PLAN WITH (humanized expressions) AS VERBOSE TEXT FOR INDEX big_filtered_idx;
+----
+materialize.public.big_filtered_idx:
+  ArrangeBy keys=[[#1{o}]]
+    ReadGlobalFromSameDataflow materialize.public.big_filtered
+
+materialize.public.big_filtered:
+  Project (#3..=#5)
+    Map (record_get[1](#1), record_get[0](#2), record_get[1](#2), record_get[0](#1))
+      FlatMap unnest_list(#0{row_number})
+        Reduce aggregates=[row_number[order_by=[#0{o} asc nulls_last]](row(list[row(5, #0{o})], #0{o}))]
+          Project (#1{o})
+            Filter (#0{p} = 5)
+              ReadStorage materialize.public.big
+
+Source materialize.public.big
+  filter=((#0{p} = 5))
+
+Target cluster: quickstart
+
+EOF
+
+query T multiline
+EXPLAIN OPTIMIZED PLAN WITH (humanized expressions) AS VERBOSE TEXT FOR
+SELECT * FROM (
+  SELECT p, o,
+    first_value(o) OVER (PARTITION BY p ORDER BY o) AS fv,
+    sum(o) OVER (PARTITION BY p ORDER BY o) AS s,
+    rank() OVER (PARTITION BY p ORDER BY o) AS rk,
+    dense_rank() OVER (PARTITION BY p, o % 3 ORDER BY o) AS dr
+  FROM big
+)
+WHERE p = 5 AND o % 3 = 1;
+----
+Explained Query:
+  Project (#4, #3, #8, #7, #6, #5)
+    Filter (1 = (#3 % 3))
+      Map (record_get[1](#1), record_get[1](#2), record_get[0](#2), record_get[3](#2), record_get[5](#2), record_get[7](#2), record_get[0](#1))
+        FlatMap unnest_list(#0{first_value})
+          Project (#1{first_value})
+            Reduce group_by=[record_get[0](record_get[1](#0))] aggregates=[first_value[order_by=[#0 asc nulls_last]](row(row(row(record_get[0](record_get[1](#0)), record_get[1](record_get[1](#0)), record_get[2](record_get[1](#0)), record_get[3](record_get[1](#0)), record_get[4](record_get[1](#0)), record_get[5](record_get[1](#0)), record_get[0](#0), record_get[0](#0)), record_get[1](record_get[1](#0))), record_get[1](record_get[1](#0))))]
+              Project (#1)
+                FlatMap unnest_list(#0{window_agg})
+                  Project (#1{window_agg})
+                    Reduce group_by=[record_get[0](record_get[1](#0))] aggregates=[window_agg[sum order_by=[#0 asc nulls_last]](row(row(row(record_get[0](record_get[1](#0)), record_get[1](record_get[1](#0)), record_get[2](record_get[1](#0)), record_get[3](record_get[1](#0)), record_get[0](#0), record_get[0](#0)), record_get[1](record_get[1](#0))), record_get[1](record_get[1](#0))))]
+                      Project (#1)
+                        FlatMap unnest_list(#0{rank})
+                          Project (#1{rank})
+                            Reduce group_by=[record_get[0](record_get[1](#0))] aggregates=[rank[order_by=[#0 asc nulls_last]](row(list[row(record_get[0](record_get[1](#0)), record_get[1](record_get[1](#0)), record_get[0](#0), record_get[0](#0))], record_get[1](record_get[1](#0))))]
+                              Project (#1)
+                                FlatMap unnest_list(#0{dense_rank})
+                                  Project (#1{dense_rank})
+                                    Reduce group_by=[(#0{o} % 3)] aggregates=[dense_rank[order_by=[#0{o} asc nulls_last]](row(list[row(5, #0{o})], #0{o}))]
+                                      Project (#1{o})
+                                        Filter (#0{p} = 5)
+                                          ReadStorage materialize.public.big
+
+Source materialize.public.big
+  filter=((#0{p} = 5))
+
+Target cluster: quickstart
+
+EOF
