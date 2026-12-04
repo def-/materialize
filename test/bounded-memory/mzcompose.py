@@ -928,23 +928,18 @@ SCENARIOS = [
                     Project (#1) // { cardinality: \"<UNKNOWN>\" }
                       ReadStorage materialize.public.tab0 // { cardinality: \"<UNKNOWN>\" }
                 cte l1 =
-                  Reduce group_by=[#0] aggregates=[any((#0{col0} = #1{right_col0_0}))] // { cardinality: \"<UNKNOWN>\" }
-                    CrossJoin type=differential // { cardinality: \"<UNKNOWN>\" }
-                      ArrangeBy keys=[[]] // { cardinality: \"<UNKNOWN>\" }
-                        Get l0 // { cardinality: \"<UNKNOWN>\" }
-                      ArrangeBy keys=[[]] // { cardinality: \"<UNKNOWN>\" }
-                        Project (#4) // { cardinality: \"<UNKNOWN>\" }
-                          Filter (#5{col4} <= 97.63) AND (#5{col4} >= 20.3) // { cardinality: \"<UNKNOWN>\" }
-                            ReadStorage materialize.public.tab0 // { cardinality: \"<UNKNOWN>\" }
+                  ArrangeBy keys=[[#0]] // { cardinality: \"<UNKNOWN>\" }
+                    Get l0 // { cardinality: \"<UNKNOWN>\" }
                 cte l2 =
-                  Union // { cardinality: \"<UNKNOWN>\" }
-                    Get l1 // { cardinality: \"<UNKNOWN>\" }
-                    Map (false) // { cardinality: \"<UNKNOWN>\" }
-                      Union // { cardinality: \"<UNKNOWN>\" }
-                        Negate // { cardinality: \"<UNKNOWN>\" }
-                          Project (#0) // { cardinality: \"<UNKNOWN>\" }
-                            Get l1 // { cardinality: \"<UNKNOWN>\" }
-                        Get l0 // { cardinality: \"<UNKNOWN>\" }
+                  Project (#0) // { cardinality: \"<UNKNOWN>\" }
+                    Filter ((#0 > 3) OR ((#0 <= 88) AND (#0 > 5) AND ((#0 = 11) OR (#0 = 63) OR (#0 = 85) OR (#0 = 87) OR (#0 = 88) OR (#0 = 98) OR (#0 > 2) OR (#0 >= 30) OR ((#0 < 68) AND (#0 <= 35)) OR ((#0 <= 45) AND (#0 >= 25) AND ((#0 = 67) OR (#0 = 81) OR (#0 = 86) OR (#0 = 94) OR (#0 = 97)))))) // { cardinality: \"<UNKNOWN>\" }
+                      Join on=(#0 = #1) type=differential // { cardinality: \"<UNKNOWN>\" }
+                        Get l1 // { cardinality: \"<UNKNOWN>\" }
+                        ArrangeBy keys=[[#0]] // { cardinality: \"<UNKNOWN>\" }
+                          Distinct project=[#0{right_col0_0}] // { cardinality: \"<UNKNOWN>\" }
+                            Project (#4) // { cardinality: \"<UNKNOWN>\" }
+                              Filter (#5{col4} <= 97.63) AND (#5{col4} >= 20.3) AND (#4{right_col0_0}) IS NOT NULL AND ((#4{right_col0_0} > 3) OR ((#4{right_col0_0} <= 88) AND (#4{right_col0_0} > 5) AND ((#4{right_col0_0} = 11) OR (#4{right_col0_0} = 63) OR (#4{right_col0_0} = 85) OR (#4{right_col0_0} = 87) OR (#4{right_col0_0} = 88) OR (#4{right_col0_0} = 98) OR (#4{right_col0_0} > 2) OR (#4{right_col0_0} >= 30) OR ((#4{right_col0_0} < 68) AND (#4{right_col0_0} <= 35)) OR ((#4{right_col0_0} <= 45) AND (#4{right_col0_0} >= 25) AND ((#4{right_col0_0} = 67) OR (#4{right_col0_0} = 81) OR (#4{right_col0_0} = 86) OR (#4{right_col0_0} = 94) OR (#4{right_col0_0} = 97)))))) // { cardinality: \"<UNKNOWN>\" }
+                                ReadStorage materialize.public.tab0 // { cardinality: \"<UNKNOWN>\" }
               Return // { cardinality: \"<UNKNOWN>\" }
                 Project (#0) // { cardinality: \"<UNKNOWN>\" }
                   Filter ((#1{col0} > 3) OR ((#1{col0} <= 88) AND (#1{col0} > 5) AND ((#1{col0} = 98) OR (#1{col0} >= 30) OR (#6 AND (#2{col1}) IS NULL AND (#3{col3} < 48) AND (#4{col4} < 86.27) AND (#1{col0} <= 45) AND (#2{col1} <= 10.7) AND (#3{col3} > 49) AND (#3{col3} > 66) AND (#4{col4} > 42.2) AND (#1{col0} >= 25) AND (#3{col3} >= 49) AND (#3{col3} >= 77) AND ((#1{col0} = 67) OR (#1{col0} = 81) OR (#1{col0} = 86) OR (#1{col0} = 94) OR (#1{col0} = 97)) AND ((#2{col1} < 20.99) OR (#2{col1} <= 30.14) OR (#1{col0} > 79) OR (#1{col0} >= 89) OR (#3{col3} >= 12) OR ((#3{col3} > 77) AND (#2{col1} >= 74.51)))) OR (#7 AND (#3{col3} <= 88)) OR ((#1{col0} < 68) AND (#1{col0} <= 35)) OR ((#2{col1} <= 17.96) AND (#7 OR ((#4{col4} <= 2.63) AND (#1{col0} > 2) AND (#3{col3} > 8)))) OR ((#4{col4} <= 97.11) AND ((#1{col0} = 11) OR (#1{col0} = 63) OR (#1{col0} = 85) OR (#1{col0} = 87) OR (#1{col0} = 88)))))) // { cardinality: \"<UNKNOWN>\" }
@@ -957,25 +952,22 @@ SCENARIOS = [
                                 ReadStorage materialize.public.tab0 // { cardinality: \"<UNKNOWN>\" }
                         ArrangeBy keys=[[#0]] // { cardinality: \"<UNKNOWN>\" }
                           Union // { cardinality: \"<UNKNOWN>\" }
-                            Filter ((#0 > 3) OR ((#0 <= 88) AND (#0 > 5) AND ((#0) IS NULL OR (#0 = 11) OR (#0 = 63) OR (#0 = 85) OR (#0 = 87) OR (#0 = 88) OR (#0 = 98) OR (#0 > 2) OR (#0 >= 30) OR (#1 AND (#0 <= 45) AND (#0 >= 25) AND ((#0 = 67) OR (#0 = 81) OR (#0 = 86) OR (#0 = 94) OR (#0 = 97))) OR ((#0 < 68) AND (#0 <= 35))))) // { cardinality: \"<UNKNOWN>\" }
+                            Map (true) // { cardinality: \"<UNKNOWN>\" }
                               Get l2 // { cardinality: \"<UNKNOWN>\" }
-                            Project (#0, #18) // { cardinality: \"<UNKNOWN>\" }
-                              Filter (#2 OR (#3 AND #4 AND (#5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13 OR #17 OR (#14 AND #15 AND #16)))) AND (#2 OR (#3 AND #4 AND (#5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13 OR #17 OR (#14 AND #15 AND #16 AND null)))) // { cardinality: \"<UNKNOWN>\" }
-                                Map ((#0 > 3), (#0 <= 88), (#0 > 5), (#0) IS NULL, (#0 = 11), (#0 = 63), (#0 = 85), (#0 = 87), (#0 = 88), (#0 = 98), (#0 > 2), (#0 >= 30), (#0 <= 45), (#0 >= 25), ((#0 = 67) OR (#0 = 81) OR (#0 = 86) OR (#0 = 94) OR (#0 = 97)), ((#0 < 68) AND (#0 <= 35)), null) // { cardinality: \"<UNKNOWN>\" }
+                            Project (#0, #15) // { cardinality: \"<UNKNOWN>\" }
+                              Filter (#2 OR (#3 AND #4 AND (#5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13 OR #14))) AND (#2 OR (#3 AND #4 AND (#5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13 OR #14 OR ((#0 <= 45) AND (#0 >= 25) AND ((#0 = 67) OR (#0 = 81) OR (#0 = 86) OR (#0 = 94) OR (#0 = 97)))))) // { cardinality: \"<UNKNOWN>\" }
+                                Map ((#0 > 3), (#0 <= 88), (#0 > 5), (#0) IS NULL, (#0 = 11), (#0 = 63), (#0 = 85), (#0 = 87), (#0 = 88), (#0 = 98), (#0 > 2), (#0 >= 30), ((#0 < 68) AND (#0 <= 35)), false) // { cardinality: \"<UNKNOWN>\" }
                                   Join on=(#0 = #1) type=differential // { cardinality: \"<UNKNOWN>\" }
                                     ArrangeBy keys=[[#0]] // { cardinality: \"<UNKNOWN>\" }
                                       Union // { cardinality: \"<UNKNOWN>\" }
                                         Negate // { cardinality: \"<UNKNOWN>\" }
-                                          Project (#0) // { cardinality: \"<UNKNOWN>\" }
-                                            Filter (#2 OR (#3 AND #4 AND (#5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13 OR #17 OR (#14 AND #15 AND #16)))) AND (#2 OR (#3 AND #4 AND (#5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13 OR #17 OR (#14 AND #15 AND #16 AND null)))) // { cardinality: \"<UNKNOWN>\" }
-                                              Map ((#0 > 3), (#0 <= 88), (#0 > 5), (#0) IS NULL, (#0 = 11), (#0 = 63), (#0 = 85), (#0 = 87), (#0 = 88), (#0 = 98), (#0 > 2), (#0 >= 30), (#0 <= 45), (#0 >= 25), ((#0 = 67) OR (#0 = 81) OR (#0 = 86) OR (#0 = 94) OR (#0 = 97)), ((#0 < 68) AND (#0 <= 35))) // { cardinality: \"<UNKNOWN>\" }
-                                                Get l2 // { cardinality: \"<UNKNOWN>\" }
+                                          Filter ((#0 > 3) OR ((#0 <= 88) AND (#0 > 5) AND ((#0 = 11) OR (#0 = 63) OR (#0 = 85) OR (#0 = 87) OR (#0 = 88) OR (#0 = 98) OR (#0 > 2) OR (#0 >= 30) OR ((#0 < 68) AND (#0 <= 35))))) // { cardinality: \"<UNKNOWN>\" }
+                                            Get l2 // { cardinality: \"<UNKNOWN>\" }
                                         Project (#0) // { cardinality: \"<UNKNOWN>\" }
-                                          Filter (#1 OR (#2 AND #3 AND (#4 OR #5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #16 OR (#13 AND #14 AND #15)))) AND (#1 OR (#2 AND #3 AND (#4 OR #5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #16 OR (#13 AND #14 AND #15 AND null)))) // { cardinality: \"<UNKNOWN>\" }
-                                            Map ((#0 > 3), (#0 <= 88), (#0 > 5), (#0) IS NULL, (#0 = 11), (#0 = 63), (#0 = 85), (#0 = 87), (#0 = 88), (#0 = 98), (#0 > 2), (#0 >= 30), (#0 <= 45), (#0 >= 25), ((#0 = 67) OR (#0 = 81) OR (#0 = 86) OR (#0 = 94) OR (#0 = 97)), ((#0 < 68) AND (#0 <= 35))) // { cardinality: \"<UNKNOWN>\" }
+                                          Filter (#1 OR (#2 AND #3 AND (#4 OR #5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13))) AND (#1 OR (#2 AND #3 AND (#4 OR #5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13 OR ((#0 <= 45) AND (#0 >= 25) AND ((#0 = 67) OR (#0 = 81) OR (#0 = 86) OR (#0 = 94) OR (#0 = 97)))))) // { cardinality: \"<UNKNOWN>\" }
+                                            Map ((#0 > 3), (#0 <= 88), (#0 > 5), (#0) IS NULL, (#0 = 11), (#0 = 63), (#0 = 85), (#0 = 87), (#0 = 88), (#0 = 98), (#0 > 2), (#0 >= 30), ((#0 < 68) AND (#0 <= 35))) // { cardinality: \"<UNKNOWN>\" }
                                               Get l0 // { cardinality: \"<UNKNOWN>\" }
-                                    ArrangeBy keys=[[#0]] // { cardinality: \"<UNKNOWN>\" }
-                                      Get l0 // { cardinality: \"<UNKNOWN>\" }
+                                    Get l1 // { cardinality: \"<UNKNOWN>\" }
 
             Source materialize.public.tab0
 
@@ -1063,23 +1055,18 @@ SCENARIOS = [
                     Project (#1) // { cardinality: \"<UNKNOWN>\" }
                       ReadStorage materialize.public.tab0 // { cardinality: \"<UNKNOWN>\" }
                 cte l1 =
-                  Reduce group_by=[#0] aggregates=[any((#0{col0} = #1{right_col0_0}))] // { cardinality: \"<UNKNOWN>\" }
-                    CrossJoin type=differential // { cardinality: \"<UNKNOWN>\" }
-                      ArrangeBy keys=[[]] // { cardinality: \"<UNKNOWN>\" }
-                        Get l0 // { cardinality: \"<UNKNOWN>\" }
-                      ArrangeBy keys=[[]] // { cardinality: \"<UNKNOWN>\" }
-                        Project (#4) // { cardinality: \"<UNKNOWN>\" }
-                          Filter (#5{col4} <= 97.63) AND (#5{col4} >= 20.3) // { cardinality: \"<UNKNOWN>\" }
-                            ReadStorage materialize.public.tab0 // { cardinality: \"<UNKNOWN>\" }
+                  ArrangeBy keys=[[#0]] // { cardinality: \"<UNKNOWN>\" }
+                    Get l0 // { cardinality: \"<UNKNOWN>\" }
                 cte l2 =
-                  Union // { cardinality: \"<UNKNOWN>\" }
-                    Get l1 // { cardinality: \"<UNKNOWN>\" }
-                    Map (false) // { cardinality: \"<UNKNOWN>\" }
-                      Union // { cardinality: \"<UNKNOWN>\" }
-                        Negate // { cardinality: \"<UNKNOWN>\" }
-                          Project (#0) // { cardinality: \"<UNKNOWN>\" }
-                            Get l1 // { cardinality: \"<UNKNOWN>\" }
-                        Get l0 // { cardinality: \"<UNKNOWN>\" }
+                  Project (#0) // { cardinality: \"<UNKNOWN>\" }
+                    Filter ((#0 > 3) OR ((#0 <= 88) AND (#0 > 5) AND ((#0 = 11) OR (#0 = 63) OR (#0 = 85) OR (#0 = 87) OR (#0 = 88) OR (#0 = 98) OR (#0 > 2) OR (#0 >= 30) OR ((#0 < 68) AND (#0 <= 35)) OR ((#0 <= 45) AND (#0 >= 25) AND ((#0 = 67) OR (#0 = 81) OR (#0 = 86) OR (#0 = 94) OR (#0 = 97)))))) // { cardinality: \"<UNKNOWN>\" }
+                      Join on=(#0 = #1) type=differential // { cardinality: \"<UNKNOWN>\" }
+                        Get l1 // { cardinality: \"<UNKNOWN>\" }
+                        ArrangeBy keys=[[#0]] // { cardinality: \"<UNKNOWN>\" }
+                          Distinct project=[#0{right_col0_0}] // { cardinality: \"<UNKNOWN>\" }
+                            Project (#4) // { cardinality: \"<UNKNOWN>\" }
+                              Filter (#5{col4} <= 97.63) AND (#5{col4} >= 20.3) AND (#4{right_col0_0}) IS NOT NULL AND ((#4{right_col0_0} > 3) OR ((#4{right_col0_0} <= 88) AND (#4{right_col0_0} > 5) AND ((#4{right_col0_0} = 11) OR (#4{right_col0_0} = 63) OR (#4{right_col0_0} = 85) OR (#4{right_col0_0} = 87) OR (#4{right_col0_0} = 88) OR (#4{right_col0_0} = 98) OR (#4{right_col0_0} > 2) OR (#4{right_col0_0} >= 30) OR ((#4{right_col0_0} < 68) AND (#4{right_col0_0} <= 35)) OR ((#4{right_col0_0} <= 45) AND (#4{right_col0_0} >= 25) AND ((#4{right_col0_0} = 67) OR (#4{right_col0_0} = 81) OR (#4{right_col0_0} = 86) OR (#4{right_col0_0} = 94) OR (#4{right_col0_0} = 97)))))) // { cardinality: \"<UNKNOWN>\" }
+                                ReadStorage materialize.public.tab0 // { cardinality: \"<UNKNOWN>\" }
               Return // { cardinality: \"<UNKNOWN>\" }
                 Project (#0) // { cardinality: \"<UNKNOWN>\" }
                   Filter ((#1{col0} > 3) OR ((#1{col0} <= 88) AND (#1{col0} > 5) AND ((#1{col0} = 98) OR (#1{col0} >= 30) OR (#6 AND (#2{col1}) IS NULL AND (#3{col3} < 48) AND (#4{col4} < 86.27) AND (#1{col0} <= 45) AND (#2{col1} <= 10.7) AND (#3{col3} > 49) AND (#3{col3} > 66) AND (#4{col4} > 42.2) AND (#1{col0} >= 25) AND (#3{col3} >= 49) AND (#3{col3} >= 77) AND ((#1{col0} = 67) OR (#1{col0} = 81) OR (#1{col0} = 86) OR (#1{col0} = 94) OR (#1{col0} = 97)) AND ((#2{col1} < 20.99) OR (#2{col1} <= 30.14) OR (#1{col0} > 79) OR (#1{col0} >= 89) OR (#3{col3} >= 12) OR ((#3{col3} > 77) AND (#2{col1} >= 74.51)))) OR (#7 AND (#3{col3} <= 88)) OR ((#1{col0} < 68) AND (#1{col0} <= 35)) OR ((#2{col1} <= 17.96) AND (#7 OR ((#4{col4} <= 2.63) AND (#1{col0} > 2) AND (#3{col3} > 8)))) OR ((#4{col4} <= 97.11) AND ((#1{col0} = 11) OR (#1{col0} = 63) OR (#1{col0} = 85) OR (#1{col0} = 87) OR (#1{col0} = 88)))))) // { cardinality: \"<UNKNOWN>\" }
@@ -1092,25 +1079,22 @@ SCENARIOS = [
                                 ReadStorage materialize.public.tab0 // { cardinality: \"<UNKNOWN>\" }
                         ArrangeBy keys=[[#0]] // { cardinality: \"<UNKNOWN>\" }
                           Union // { cardinality: \"<UNKNOWN>\" }
-                            Filter ((#0 > 3) OR ((#0 <= 88) AND (#0 > 5) AND ((#0) IS NULL OR (#0 = 11) OR (#0 = 63) OR (#0 = 85) OR (#0 = 87) OR (#0 = 88) OR (#0 = 98) OR (#0 > 2) OR (#0 >= 30) OR (#1 AND (#0 <= 45) AND (#0 >= 25) AND ((#0 = 67) OR (#0 = 81) OR (#0 = 86) OR (#0 = 94) OR (#0 = 97))) OR ((#0 < 68) AND (#0 <= 35))))) // { cardinality: \"<UNKNOWN>\" }
+                            Map (true) // { cardinality: \"<UNKNOWN>\" }
                               Get l2 // { cardinality: \"<UNKNOWN>\" }
-                            Project (#0, #18) // { cardinality: \"<UNKNOWN>\" }
-                              Filter (#2 OR (#3 AND #4 AND (#5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13 OR #17 OR (#14 AND #15 AND #16)))) AND (#2 OR (#3 AND #4 AND (#5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13 OR #17 OR (#14 AND #15 AND #16 AND null)))) // { cardinality: \"<UNKNOWN>\" }
-                                Map ((#0 > 3), (#0 <= 88), (#0 > 5), (#0) IS NULL, (#0 = 11), (#0 = 63), (#0 = 85), (#0 = 87), (#0 = 88), (#0 = 98), (#0 > 2), (#0 >= 30), (#0 <= 45), (#0 >= 25), ((#0 = 67) OR (#0 = 81) OR (#0 = 86) OR (#0 = 94) OR (#0 = 97)), ((#0 < 68) AND (#0 <= 35)), null) // { cardinality: \"<UNKNOWN>\" }
+                            Project (#0, #15) // { cardinality: \"<UNKNOWN>\" }
+                              Filter (#2 OR (#3 AND #4 AND (#5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13 OR #14))) AND (#2 OR (#3 AND #4 AND (#5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13 OR #14 OR ((#0 <= 45) AND (#0 >= 25) AND ((#0 = 67) OR (#0 = 81) OR (#0 = 86) OR (#0 = 94) OR (#0 = 97)))))) // { cardinality: \"<UNKNOWN>\" }
+                                Map ((#0 > 3), (#0 <= 88), (#0 > 5), (#0) IS NULL, (#0 = 11), (#0 = 63), (#0 = 85), (#0 = 87), (#0 = 88), (#0 = 98), (#0 > 2), (#0 >= 30), ((#0 < 68) AND (#0 <= 35)), false) // { cardinality: \"<UNKNOWN>\" }
                                   Join on=(#0 = #1) type=differential // { cardinality: \"<UNKNOWN>\" }
                                     ArrangeBy keys=[[#0]] // { cardinality: \"<UNKNOWN>\" }
                                       Union // { cardinality: \"<UNKNOWN>\" }
                                         Negate // { cardinality: \"<UNKNOWN>\" }
-                                          Project (#0) // { cardinality: \"<UNKNOWN>\" }
-                                            Filter (#2 OR (#3 AND #4 AND (#5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13 OR #17 OR (#14 AND #15 AND #16)))) AND (#2 OR (#3 AND #4 AND (#5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13 OR #17 OR (#14 AND #15 AND #16 AND null)))) // { cardinality: \"<UNKNOWN>\" }
-                                              Map ((#0 > 3), (#0 <= 88), (#0 > 5), (#0) IS NULL, (#0 = 11), (#0 = 63), (#0 = 85), (#0 = 87), (#0 = 88), (#0 = 98), (#0 > 2), (#0 >= 30), (#0 <= 45), (#0 >= 25), ((#0 = 67) OR (#0 = 81) OR (#0 = 86) OR (#0 = 94) OR (#0 = 97)), ((#0 < 68) AND (#0 <= 35))) // { cardinality: \"<UNKNOWN>\" }
-                                                Get l2 // { cardinality: \"<UNKNOWN>\" }
+                                          Filter ((#0 > 3) OR ((#0 <= 88) AND (#0 > 5) AND ((#0 = 11) OR (#0 = 63) OR (#0 = 85) OR (#0 = 87) OR (#0 = 88) OR (#0 = 98) OR (#0 > 2) OR (#0 >= 30) OR ((#0 < 68) AND (#0 <= 35))))) // { cardinality: \"<UNKNOWN>\" }
+                                            Get l2 // { cardinality: \"<UNKNOWN>\" }
                                         Project (#0) // { cardinality: \"<UNKNOWN>\" }
-                                          Filter (#1 OR (#2 AND #3 AND (#4 OR #5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #16 OR (#13 AND #14 AND #15)))) AND (#1 OR (#2 AND #3 AND (#4 OR #5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #16 OR (#13 AND #14 AND #15 AND null)))) // { cardinality: \"<UNKNOWN>\" }
-                                            Map ((#0 > 3), (#0 <= 88), (#0 > 5), (#0) IS NULL, (#0 = 11), (#0 = 63), (#0 = 85), (#0 = 87), (#0 = 88), (#0 = 98), (#0 > 2), (#0 >= 30), (#0 <= 45), (#0 >= 25), ((#0 = 67) OR (#0 = 81) OR (#0 = 86) OR (#0 = 94) OR (#0 = 97)), ((#0 < 68) AND (#0 <= 35))) // { cardinality: \"<UNKNOWN>\" }
+                                          Filter (#1 OR (#2 AND #3 AND (#4 OR #5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13))) AND (#1 OR (#2 AND #3 AND (#4 OR #5 OR #6 OR #7 OR #8 OR #9 OR #10 OR #11 OR #12 OR #13 OR ((#0 <= 45) AND (#0 >= 25) AND ((#0 = 67) OR (#0 = 81) OR (#0 = 86) OR (#0 = 94) OR (#0 = 97)))))) // { cardinality: \"<UNKNOWN>\" }
+                                            Map ((#0 > 3), (#0 <= 88), (#0 > 5), (#0) IS NULL, (#0 = 11), (#0 = 63), (#0 = 85), (#0 = 87), (#0 = 88), (#0 = 98), (#0 > 2), (#0 >= 30), ((#0 < 68) AND (#0 <= 35))) // { cardinality: \"<UNKNOWN>\" }
                                               Get l0 // { cardinality: \"<UNKNOWN>\" }
-                                    ArrangeBy keys=[[#0]] // { cardinality: \"<UNKNOWN>\" }
-                                      Get l0 // { cardinality: \"<UNKNOWN>\" }
+                                    Get l1 // { cardinality: \"<UNKNOWN>\" }
 
             Source materialize.public.tab0
 
