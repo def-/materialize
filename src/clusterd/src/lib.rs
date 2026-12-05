@@ -626,3 +626,5 @@ mod tests {
         assert_eq!(process_ordinal_from_hostname(""), None);
     }
 }
+
+// Throwaway CI probe commit: changes the clusterd image fingerprint.
