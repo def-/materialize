@@ -598,8 +598,8 @@ steps:
     timeout_in_minutes: 45
     parallelism: 2
     agents:
-      # Uses SQL Server, which is not yet available for ARM
-      queue: linux-x86_64
+      # Uses SQL Server, which is not yet available for ARM.
+      queue: linux-x86_64-medium
     plugins:
       - ./ci/plugins/mzcompose:
           composition: platform-checks
