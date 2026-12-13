@@ -14,6 +14,8 @@ Builds and checks the Lean 4 models in this directory.
 from materialize.mzcompose.composition import Composition, WorkflowArgumentParser
 from materialize.mzcompose.service import Service
 
+NO_SERVICES_LOG = True
+
 SERVICES = [
     Service(
         name="lean",

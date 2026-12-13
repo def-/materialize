@@ -73,6 +73,7 @@ def workflow_default(c: Composition, parser: WorkflowArgumentParser) -> None:
 
     if args.consensus == "mem":
         consensus_uri = "mem://consensus"
+        c.declare_no_services_log()
     elif args.consensus == "cockroach":
         consensus_uri = (
             "postgres://root@cockroach:26257?options=--search_path=consensus"
@@ -86,6 +87,7 @@ def workflow_default(c: Composition, parser: WorkflowArgumentParser) -> None:
     else:
         # empty consensus uri defaults to Maelstrom consensus implementation
         consensus_uri = ""
+        c.declare_no_services_log()
 
     if args.blob == "mem":
         blob_uri = "mem://blob"

@@ -25,6 +25,8 @@ from urllib3.util import Retry
 from materialize import spawn
 from materialize.mzcompose.composition import Composition
 
+NO_SERVICES_LOG = True
+
 SERVICES = []
 
 # Attaches the panic message, the log line after "panicked at", to the panic.

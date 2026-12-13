@@ -4111,6 +4111,8 @@ def workflow_default(composition: Composition, parser: WorkflowArgumentParser) -
         )
 
     target, mz = make_target(composition, args.target)
+    if isinstance(target, CloudTarget):
+        composition.declare_no_services_log()
 
     with composition.override(mz):
         target_max = target.max_scale()

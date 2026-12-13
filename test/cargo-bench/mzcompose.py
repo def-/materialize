@@ -63,6 +63,8 @@ from materialize.mz_version import MzVersion
 from materialize.mzcompose.composition import Composition, WorkflowArgumentParser
 from materialize.mzcompose.test_result import FailedTestExecutionError
 
+NO_SERVICES_LOG = True
+
 SERVICES = []
 
 BASELINE = "ancestor"

@@ -73,6 +73,8 @@ STEP_START_TIMESTAMP=$(date +"%Y-%m-%d %H:%M:%S")
 # Clean up cores here so that just killed processes' core files are ignored
 cores="$HOME"/cores
 rm -rf "$cores" parallel-workload-queries.log parallel-workload-queries.log.zst
+# A services.log left over from an earlier job would pass the empty services.log check.
+rm -f services.log
 mkdir -m 777 "$cores"
 # Max 128 characters, so don't use $PWD which will make it too long
 # Ignore SIGABRT
@@ -439,24 +441,7 @@ cleanup() {
     fi
   fi
 
-  if [ ! -s services.log ] \
-    && [ "$BUILDKITE_LABEL" != ":rust: cargo-fuzz" ] \
-    && [ "$BUILDKITE_LABEL" != "Antithesis results" ] \
-    && [ "$BUILDKITE_LABEL" != "Maelstrom coverage of persist" ] \
-    && [ "$BUILDKITE_LABEL" != "Long single-node Maelstrom coverage of persist" ] \
-    && [ "$BUILDKITE_LABEL" != "Maelstrom coverage of txn-wal" ] \
-    && [ "$BUILDKITE_LABEL" != "Mz E2E Test" ] \
-    && [ "$BUILDKITE_LABEL" != "Output consistency (version for DFR)" ] \
-    && [ "$BUILDKITE_LABEL" != "Output consistency (version for CTF)" ] \
-    && [ "$BUILDKITE_LABEL" != "QA Canary Environment Base Load" ] \
-    && [ "$BUILDKITE_LABEL" != "Parallel Benchmark against QA Canary Environment" ] \
-    && [ "$BUILDKITE_LABEL" != "Parallel Benchmark against QA Benchmarking Staging Environment" ] \
-    && [ "$BUILDKITE_LABEL" != ":rust: Miri test (full)" ] \
-    && [ "$BUILDKITE_LABEL" != "Lean models" ] \
-    && [[ ! "$BUILDKITE_LABEL" =~ Terraform\ .* ]] \
-    && [[ ! "$BUILDKITE_LABEL" =~ Orchestratord\ .* ]] \
-    && [[ ! "$BUILDKITE_LABEL" =~ Cluster\ spec\ sheet.* ]] \
-    && [[ ! "$BUILDKITE_LABEL" =~ ^:rust:\ Cargo\ bench\ .* ]]; then
+  if [ ! -s services.log ]; then
       echo "+++ services.log is empty, failing"
       if [[ $CI_ANNOTATE_ERRORS_RESULT -ne 0 ]]; then
         # Keep the retryable code (128 for GHCR/DockerHub trouble, 199 for a

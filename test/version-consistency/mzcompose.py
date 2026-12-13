@@ -42,6 +42,8 @@ from materialize.version_list import (
     resolve_ancestor_image_tag,
 )
 
+NO_SERVICES_LOG = True
+
 SERVICES = [
     Cockroach(setup_materialize=True, in_memory=True),
     Postgres(),

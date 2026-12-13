@@ -133,6 +133,7 @@ class Composition:
         self.conns = {}
         self.name = name
         self.description = None
+        self.no_services_log = False
         self.repo = repo
         self.preserve_ports = preserve_ports
         self.project_name = project_name or name
@@ -202,6 +203,7 @@ class Composition:
             spec.loader.exec_module(module)
             loader.composition_path = None
             self.description = inspect.getdoc(module)
+            self.no_services_log = getattr(module, "NO_SERVICES_LOG", False)
             for name, fn in getmembers(module, isfunction):
                 if name.startswith("workflow_"):
                     # The name of the workflow is the name of the function
@@ -609,6 +611,8 @@ class Composition:
         """
         print(f"--- Running workflow {name}")
         func = self.workflows[name]
+        if self.no_services_log:
+            self.declare_no_services_log()
         parser = WorkflowArgumentParser(name, inspect.getdoc(func), list(args))
         try:
             loader.composition_path = self.path
@@ -1424,6 +1428,18 @@ class Composition:
             if name in self.compose["services"]:
                 return name
         raise RuntimeError(f"No external blob store found: {self.compose['services']}")
+
+    def declare_no_services_log(self) -> None:
+        """Declare that this run leaves services.log empty, so CI accepts that.
+
+        Call it before starting any service: this write advances the mtime of
+        services.log, and log collection skips lines older than that.
+        A composition whose workflows all leave it empty sets
+        `NO_SERVICES_LOG = True` in its mzcompose.py instead.
+        """
+        # Satisfies the empty services.log check in ci/plugins/mzcompose/hooks/command.
+        with open(MZ_ROOT / "services.log", "a") as f:
+            f.write("mzcompose | No service logs expected in this run\n")
 
     def capture_logs(self, *services: str) -> None:
         # Capture logs into services.log since they will be lost otherwise

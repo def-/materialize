@@ -22,6 +22,8 @@ from typing import IO
 from materialize import MZ_ROOT, buildkite, ui
 from materialize.mzcompose.composition import Composition, WorkflowArgumentParser
 
+NO_SERVICES_LOG = True
+
 SERVICES = []
 
 # Buildkite artifact that carries the minimized corpus between release-qualification runs so

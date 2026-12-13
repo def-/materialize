@@ -41,6 +41,8 @@ from materialize.mzcompose.test_result import (
 )
 from materialize.ui import CommandFailureCausedUIError
 
+NO_SERVICES_LOG = True
+
 SERVICES = [
     Testdrive(),  # Overridden below
     Mz(app_password=""),  # Overridden below

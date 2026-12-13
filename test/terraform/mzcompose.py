@@ -44,6 +44,8 @@ from materialize.mzcompose.services.testdrive import Testdrive
 from materialize.ui import UIError
 from materialize.version_list import get_self_managed_versions
 
+NO_SERVICES_LOG = True
+
 SERVICES = [
     Testdrive(),  # overridden below
 ]

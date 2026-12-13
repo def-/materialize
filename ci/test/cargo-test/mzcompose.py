@@ -114,9 +114,11 @@ def workflow_default(c: Composition, parser: WorkflowArgumentParser) -> None:
     # the Buildkite step has nothing to depend on the build for.
     if not coverage:
         if args.miri_full:
+            c.declare_no_services_log()
             run_miri_slow(dict(os.environ))
             return
         if args.miri_fast:
+            c.declare_no_services_log()
             run_miri_fast(dict(os.environ))
             return
 

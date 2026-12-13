@@ -71,6 +71,8 @@ from materialize.version_list import (
     get_self_managed_versions,
 )
 
+NO_SERVICES_LOG = True
+
 SERVICES = [
     Testdrive(),
     Orchestratord(),

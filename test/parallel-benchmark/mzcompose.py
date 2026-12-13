@@ -478,6 +478,7 @@ def run_once(
     with c.override(*overrides):
         for scenario_class in scenarios:
             if target:
+                c.declare_no_services_log()
                 c.up(Service("testdrive", idle=True))
                 conn_infos = {"materialized": target}
                 conn = target.connect()
