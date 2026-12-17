@@ -234,12 +234,16 @@ def _memory_reader(pod: str, generation: int) -> q.MemoryReader:
             ):
                 continue
             uid = item["metadata"]["uid"]
-            assert identities.setdefault(name, uid) == uid, f"Pod {name} was replaced"
             for container in item["status"].get("containerStatuses", []):
+                # Preflight halts environmentd (exit 166) to reboot as leader.
+                # Every subsequent restart, including another halt, is a failure.
+                last = container.get("lastState", {}).get("terminated", {})
+                takeover = name == pod and last.get("exitCode") == 166
+                restarts = container["restartCount"]
                 assert (
-                    not container["restartCount"]
-                    and "terminated" not in container["state"]
-                ), f"{name}: {container}"
+                    restarts == int(takeover) and "terminated" not in container["state"]
+                ), f"{name}: restartCount={restarts}, last exit={last.get('exitCode')}"
+            assert identities.setdefault(name, uid) == uid, f"Pod {name} was replaced"
             for replica, cluster in replicas.items():
                 if f"{replica}-gen-" in name:
                     names[name] = cluster

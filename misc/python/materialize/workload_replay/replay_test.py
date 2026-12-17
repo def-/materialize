@@ -491,6 +491,8 @@ def test_replay_rss_tracks_promoted_pods(monkeypatch: pytest.MonkeyPatch) -> Non
         "mz-cluster-s2-replica-s1-gen-2-0",
     ]
     pods = [pod(name) for name in names]
+    leader = pods[0]["status"]["containerStatuses"][0]
+    leader.update(restartCount=1, lastState={"terminated": {"exitCode": 166}})
     monkeypatch.setattr(kubernetes, "_get", Mock(return_value={"items": pods}))
     summary = {
         "pods": [
@@ -507,6 +509,14 @@ def test_replay_rss_tracks_promoted_pods(monkeypatch: pytest.MonkeyPatch) -> Non
     read = kubernetes._memory_reader(names[0], 2)
     replicas = {"cluster-s2-replica-s1": "mz_system"}
     assert read(replicas) == {"environmentd": 123, "mz_system": 123}
+    leader["restartCount"] = 2
+    with pytest.raises(AssertionError, match="restartCount"):
+        read(replicas)
+    leader["restartCount"] = 1
+    leader["lastState"]["terminated"]["exitCode"] = 137
+    with pytest.raises(AssertionError, match="restartCount"):
+        read(replicas)
+    leader["lastState"]["terminated"]["exitCode"] = 166
     pods[2]["metadata"]["uid"] = "replacement"
     with pytest.raises(AssertionError, match="replaced"):
         read(replicas)
