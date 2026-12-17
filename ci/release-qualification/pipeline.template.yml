@@ -250,6 +250,7 @@ steps:
           - ./ci/plugins/mzcompose:
               composition: workload-replay
               run: large-upgrade
+              args: [--factor-initial-data=10]
         agents:
           queue: hetzner-x86-64-dedi-48cpu-192gb
 

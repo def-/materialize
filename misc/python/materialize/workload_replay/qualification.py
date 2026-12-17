@@ -16,10 +16,12 @@ import statistics
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
+from functools import partial
 from itertools import cycle
 from threading import Event
 from typing import Any
 
+import psutil
 import psycopg
 import requests
 from prometheus_client.parser import text_string_to_metric_families
@@ -40,6 +42,9 @@ from materialize.workload_replay.config import (
 )
 from materialize.workload_replay.executor import continuous_workload, prepare_workload
 from materialize.workload_replay.util import print_workload_stats
+
+MIN_CLUSTERS = 350
+MIN_REPLICAS = 260
 
 # Provisional release budgets. The coordinator limit must be a histogram boundary.
 BOOT_SECONDS = 600
@@ -71,17 +76,51 @@ def _timed(operation: str, limit: int) -> Generator[None]:
     assert elapsed <= limit, f"{operation} exceeded {limit}s by {elapsed - limit:.1f}s"
 
 
-def _ddl(conn: psycopg.Connection, sql: str) -> None:
+def _ddl(
+    conn: psycopg.Connection, sql: str, *, slow_seed_ddl: list[str] | None = None
+) -> None:
+    before = psutil.disk_io_counters(perdisk=True, nowrap=False)
     start = time.monotonic()
-    conn.execute(sql.encode())
-    elapsed = time.monotonic() - start
-    assert (
-        elapsed <= DDL_SECONDS
-    ), f"DDL took {elapsed:.2f}s (limit {DDL_SECONDS}s): {sql[:200]}"
+    try:
+        conn.execute(sql.encode())
+    finally:
+        elapsed = time.monotonic() - start
+        if elapsed > DDL_SECONDS:
+            after = psutil.disk_io_counters(perdisk=True, nowrap=False)
+            for device in sorted(before.keys() & after.keys()):
+                reads = after[device].read_count - before[device].read_count
+                writes = after[device].write_count - before[device].write_count
+                if reads or writes:
+                    print(
+                        f"Host {device} during slow DDL ({elapsed:.2f}s): "
+                        f"{reads / elapsed:.1f} read IOPS, {writes / elapsed:.1f} write IOPS"
+                    )
+    if elapsed > DDL_SECONDS:
+        message = f"DDL took {elapsed:.2f}s (limit {DDL_SECONDS}s): {sql.split(' AS ', 1)[0][:200]}"
+        if slow_seed_ddl is None:
+            raise AssertionError(message)
+        print(message, flush=True)
+        slow_seed_ddl.append(message)
 
 
-def seed_catalog(conn: psycopg.Connection, schemas: int) -> None:
-    """Add 100 items per schema, cycling through the capture's actual queries."""
+def catalog_layout(scale: float, clusters: int, replicas: int) -> list[tuple[int, int]]:
+    """Return the replication factor and table count for each added cluster."""
+    # Keep the 27,000 added items and 27 million rows fixed across captures at
+    # full scale. Smaller captures spread them over more clusters to reach the
+    # lower end of the observed cluster and replica counts.
+    base = math.ceil(270 * scale)
+    count = max(base, math.ceil(MIN_CLUSTERS * scale) - clusters)
+    active = max(math.ceil(180 * scale), math.ceil(MIN_REPLICAS * scale) - replicas)
+    tables, extra = divmod(10 * base, count)
+    return [(int(i < active), tables + int(i < extra)) for i in range(count)]
+
+
+def seed_catalog(
+    conn: psycopg.Connection, scale: float, slow_seed_ddl: list[str]
+) -> dict[str, int]:
+    """Expand the captured catalog and return the resulting user object counts."""
+    initial = _catalog_sizes(conn)
+    layout = catalog_layout(scale, initial["clusters"], initial["replicas"])
     definitions = conn.execute("""
         SELECT string_agg(quote_ident(c.name), ', ' ORDER BY c.position), v.definition
         FROM (
@@ -93,45 +132,42 @@ def seed_catalog(conn: psycopg.Connection, schemas: int) -> None:
     """).fetchall()
     assert definitions, "The capture must contain views or materialized views"
     queries = cycle(definitions)
-    _ddl(conn, "CREATE DATABASE replay_scale")
-    for i in range(schemas):
+    ddl = partial(_ddl, conn, slow_seed_ddl=slow_seed_ddl)
+    ddl("CREATE DATABASE replay_scale")
+    for i, (replicas, tables) in enumerate(layout):
         schema = f"replay_scale.s{i}"
         cluster = f"replay_compute_{i}"
-        # Both generations run concurrently. Keep the captured clusters' settings,
-        # but omit introspection on the added clusters and pause one in three.
-        replicas = 0 if i % 3 == 2 else 1
-        _ddl(
-            conn,
+        # Both generations run concurrently. Omit introspection on added clusters.
+        ddl(
             f"CREATE CLUSTER {cluster} SIZE 'bootstrap', REPLICATION FACTOR {replicas}, "
             "INTROSPECTION INTERVAL '0s'",
         )
-        _ddl(conn, f"CREATE ROLE replay_reader_{i}")
-        _ddl(conn, f"CREATE SCHEMA {schema}")
-        _ddl(
-            conn,
+        ddl(f"CREATE ROLE replay_reader_{i}")
+        ddl(f"CREATE SCHEMA {schema}")
+        ddl(
             f"ALTER DEFAULT PRIVILEGES FOR ALL ROLES IN SCHEMA {schema} GRANT SELECT ON TABLES TO replay_reader_{i}",
         )
-        for j in range(10):
+        for j in range(tables):
             table = f"{schema}.events_{j}"
-            _ddl(conn, f"CREATE TABLE {table} (id bigint, category int, amount bigint)")
+            ddl(f"CREATE TABLE {table} (id bigint, category int, amount bigint)")
             conn.execute(
                 f"INSERT INTO {table} SELECT x, x % 100, x * {j + 1} FROM generate_series(1, 10000) x".encode()
             )
-            _ddl(
-                conn,
+            ddl(
                 f"CREATE MATERIALIZED VIEW {schema}.totals_{j} IN CLUSTER {cluster} AS "
                 f"SELECT category, count(*) AS n, sum(amount) AS total FROM {table} GROUP BY category",
             )
-            _ddl(
-                conn,
+            ddl(
                 f"CREATE INDEX totals_{j}_idx IN CLUSTER {cluster} ON {schema}.totals_{j} (category)",
             )
             for k in range(7):
                 columns, definition = next(queries)
-                _ddl(
-                    conn, f"CREATE VIEW {schema}.v_{j}_{k} ({columns}) AS {definition}"
-                )
-        print(f"Seeded {i + 1}/{schemas} schemas")
+                ddl(f"CREATE VIEW {schema}.v_{j}_{k} ({columns}) AS {definition}")
+        print(f"Seeded {i + 1}/{len(layout)} schemas")
+    seeded = _catalog_sizes(conn)
+    assert seeded["clusters"] >= math.ceil(MIN_CLUSTERS * scale), seeded
+    assert seeded["replicas"] >= math.ceil(MIN_REPLICAS * scale), seeded
+    return seeded
 
 
 def _catalog_sizes(conn: psycopg.Connection) -> dict[str, int]:
@@ -349,13 +385,14 @@ def qualify(
             healthcheck=None if previous else LEADER_STATUS_HEALTHCHECK,
         )
 
-    schemas = math.ceil(270 * scale)
+    # A slow statement on the previous release should still let us measure the
+    # candidate's startup and memory use. Failed statements abort immediately.
+    slow_seed_ddl: list[str] = []
     c.down(destroy_volumes=True, sanity_restart_mz=False)
     with c.override(generation("materialized", previous=True)):
         prepare_workload(c, workload, path, factor_initial_data, verbose=False)
         with _connect(c) as conn:
-            seed_catalog(conn, schemas)
-            seeded = _catalog_sizes(conn)
+            seeded = seed_catalog(conn, scale, slow_seed_ddl)
         _check_coordinator(c, "materialized")
         c.kill("materialized")
 
@@ -379,3 +416,6 @@ def qualify(
             print("Starting post-upgrade replay")
             with continuous_workload(c, workload) as (stop, stats):
                 _monitor(c, conn, stop, stats, runtime)
+    assert (
+        not slow_seed_ddl
+    ), f"{len(slow_seed_ddl)} slow seed statements. First: {slow_seed_ddl[0]}"

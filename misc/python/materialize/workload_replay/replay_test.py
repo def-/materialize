@@ -22,11 +22,12 @@ import pytest
 import zstandard
 
 from materialize.cli.mz_workload_capture import parse_mz_list
-from materialize.workload_replay import data, util
+from materialize.workload_replay import data, qualification, util
 from materialize.workload_replay import ingest as ingest_module
 from materialize.workload_replay.column import Column
 from materialize.workload_replay.qualification import (
     MESSAGE_SECONDS,
+    catalog_layout,
     check_memory,
     check_messages,
 )
@@ -48,6 +49,52 @@ def test_shard_workloads_filters_before_splitting(
         monkeypatch.setenv("BUILDKITE_PARALLEL_JOB", str(index))
         workloads = util.shard_workloads(["*.yml"], skip_without_data_scale=True)
         assert list(workloads) == [tmp_path / name]
+
+
+@pytest.mark.parametrize(
+    "clusters, replicas, total_clusters, total_replicas",
+    [(92, 92, 362, 272), (3, 3, 350, 260), (7, 7, 350, 260), (10, 4, 350, 260)],
+)
+def test_catalog_layout_keeps_table_count_across_captures(
+    clusters: int, replicas: int, total_clusters: int, total_replicas: int
+) -> None:
+    layout = catalog_layout(1, clusters, replicas)
+    assert clusters + len(layout) == total_clusters
+    assert replicas + sum(rf for rf, _ in layout) == total_replicas
+    assert sum(tables for _, tables in layout) == 2700
+    assert all(tables > 0 for _, tables in layout)
+
+
+def test_catalog_layout_scales_down_for_smoke_tests() -> None:
+    layout = catalog_layout(0.05, 3, 3)
+    assert len(layout) == 15
+    assert sum(rf for rf, _ in layout) == 10
+    assert sum(tables for _, tables in layout) == 140
+
+
+def test_slow_ddl_only_defers_completed_seed_statements(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    conn = Mock()
+    before = {"disk": Mock(read_count=30, write_count=20)}
+    after = {"disk": Mock(read_count=230, write_count=120)}
+    monkeypatch.setattr(
+        qualification, "time", Mock(monotonic=Mock(side_effect=[0, 100] * 3))
+    )
+    monkeypatch.setattr(
+        qualification.psutil, "disk_io_counters", Mock(side_effect=[before, after] * 3)
+    )
+    slow: list[str] = []
+    sql = "CREATE VIEW v AS SELECT 1"
+    qualification._ddl(conn, sql, slow_seed_ddl=slow)
+    assert len(slow) == 1 and "CREATE VIEW v" in slow[0]
+    assert "2.0 read IOPS, 1.0 write IOPS" in capsys.readouterr().out
+    with pytest.raises(AssertionError, match="DDL took"):
+        qualification._ddl(conn, sql)
+    conn.execute.side_effect = psycopg.OperationalError("statement failed")
+    with pytest.raises(psycopg.OperationalError, match="statement failed"):
+        qualification._ddl(conn, sql, slow_seed_ddl=slow)
+    assert len(slow) == 1
 
 
 def test_coordinator_budget_per_message_kind() -> None:
