@@ -115,23 +115,43 @@ def catalog_layout(scale: float, clusters: int, replicas: int) -> list[tuple[int
     return [(int(i < active), tables + int(i < extra)) for i in range(count)]
 
 
+def _view_templates(
+    conn: psycopg.Connection, create_seconds: dict[str, float]
+) -> list[tuple[str, str]]:
+    definitions = conn.execute("""
+        SELECT d.name || '.' || s.name || '.' || v.name,
+               string_agg(quote_ident(c.name), ', ' ORDER BY c.position), v.definition
+        FROM (
+            SELECT id, schema_id, name, definition FROM mz_views WHERE id LIKE 'u%'
+            UNION ALL
+            SELECT id, schema_id, name, definition FROM mz_materialized_views WHERE id LIKE 'u%'
+        ) v JOIN mz_columns c USING (id)
+        JOIN mz_schemas s ON s.id = v.schema_id
+        JOIN mz_databases d ON d.id = s.database_id
+        GROUP BY v.id, d.name, s.name, v.name, v.definition ORDER BY v.id
+    """).fetchall()
+    templates = [
+        (columns, definition)
+        for name, columns, definition in definitions
+        if create_seconds.get(name, math.inf) <= DDL_SECONDS
+    ]
+    print(
+        f"Reusing {len(templates)} of {len(definitions)} captured views for catalog scaling"
+    )
+    assert templates, f"No captured views were created within {DDL_SECONDS}s"
+    return templates
+
+
 def seed_catalog(
-    conn: psycopg.Connection, scale: float, slow_seed_ddl: list[str]
+    conn: psycopg.Connection,
+    scale: float,
+    slow_seed_ddl: list[str],
+    create_seconds: dict[str, float],
 ) -> dict[str, int]:
     """Expand the captured catalog and return the resulting user object counts."""
     initial = _catalog_sizes(conn)
     layout = catalog_layout(scale, initial["clusters"], initial["replicas"])
-    definitions = conn.execute("""
-        SELECT string_agg(quote_ident(c.name), ', ' ORDER BY c.position), v.definition
-        FROM (
-            SELECT id, definition FROM mz_views WHERE id LIKE 'u%'
-            UNION ALL
-            SELECT id, definition FROM mz_materialized_views WHERE id LIKE 'u%'
-        ) v JOIN mz_columns c USING (id)
-        GROUP BY v.id, v.definition ORDER BY v.id
-    """).fetchall()
-    assert definitions, "The capture must contain views or materialized views"
-    queries = cycle(definitions)
+    queries = cycle(_view_templates(conn, create_seconds))
     ddl = partial(_ddl, conn, slow_seed_ddl=slow_seed_ddl)
     ddl("CREATE DATABASE replay_scale")
     for i, (replicas, tables) in enumerate(layout):
@@ -390,9 +410,9 @@ def qualify(
     slow_seed_ddl: list[str] = []
     c.down(destroy_volumes=True, sanity_restart_mz=False)
     with c.override(generation("materialized", previous=True)):
-        prepare_workload(c, workload, path, factor_initial_data, verbose=False)
+        setup = prepare_workload(c, workload, path, factor_initial_data, verbose=False)
         with _connect(c) as conn:
-            seeded = seed_catalog(conn, scale, slow_seed_ddl)
+            seeded = seed_catalog(conn, scale, slow_seed_ddl, setup["create_seconds"])
         _check_coordinator(c, "materialized")
         c.kill("materialized")
 

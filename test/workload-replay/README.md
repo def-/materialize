@@ -194,6 +194,10 @@ Each added cluster has its own schema and reader role with default privileges.
 The largest capture brings the total to about 30,500 items, 362 user clusters
 and 272 replicas.
 
+The workflow keeps every captured view and materialized view. For the extra
+views it cycles through definitions that took at most 30 seconds to create
+during setup, so a single expensive definition does not recur across schemas.
+
 The workflow times a restart, then creates and drops empty schemas and renames
 a cluster while the candidate catches up and takes over. It checks the catalog
 counts across promotion. For 12 hours the new leader runs ingestion and queries
