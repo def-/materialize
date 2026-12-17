@@ -13,6 +13,7 @@ import math
 import pathlib
 import re
 import statistics
+import subprocess
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -34,6 +35,7 @@ from materialize.mzcompose.services.materialized import (
     DeploymentStatus,
     Materialized,
 )
+from materialize.ui import CommandFailureCausedUIError
 from materialize.util import PropagatingThread
 from materialize.version_list import get_previous_published_version
 from materialize.workload_replay.config import (
@@ -246,6 +248,35 @@ def _churn(conn: psycopg.Connection, *, upgrading: bool) -> None:
     _ddl(conn, "ALTER CLUSTER replay_green RENAME TO replay_compute_0")
 
 
+def _kill_for_restart(c: Composition) -> None:
+    # Compose stops listing exited containers by default. Keep the ID so we
+    # can verify this exact container even if it exits before docker wait.
+    container = c.container_id("materialized")
+    assert container, "No running materialized container before restart"
+    try:
+        c.invoke("kill", "-sSIGKILL", "materialized", capture_stderr=True)
+    except CommandFailureCausedUIError as e:
+        if "tried to kill container, but did not receive an exit event" not in (
+            e.stderr or ""
+        ):
+            raise
+        print(
+            "Docker timed out waiting for SIGKILL. Waiting for the container to exit."
+        )
+    exit_code = subprocess.check_output(
+        ["docker", "wait", container], text=True, timeout=30
+    ).strip()
+    assert (
+        exit_code == "137"
+    ), f"Expected SIGKILL before restart, got exit code {exit_code}"
+    oom = subprocess.check_output(
+        ["docker", "inspect", "--format", "{{.State.OOMKilled}}", container],
+        text=True,
+        timeout=30,
+    ).strip()
+    assert oom == "false", "Materialized was OOM killed before restart"
+
+
 def _upgrade(c: Composition) -> None:
     stop = Event()
     promoting = Event()
@@ -301,10 +332,18 @@ def check_memory(name: str, samples: list[float]) -> None:
     ), f"{name} RSS grew by {growth:.1f} MiB from {baseline:.1f} to {final:.1f} MiB"
 
 
-def check_query_errors(query_stats: dict[str, Any]) -> None:
+def check_query_errors(
+    query_stats: dict[str, Any], before: set[tuple[str, str]]
+) -> None:
     """Fail if a previously successful query encountered an unexpected replay error."""
-    if failure := query_stats.get("first_unexpected_error"):
-        error, sql = failure
+    for error, sql in query_stats.get("unexpected_errors", {}).items():
+        # A capture can span a dbt deployment whose temporary namespaces
+        # were already gone when the catalog was captured.
+        missing = re.fullmatch(
+            r"XX000: unknown (schema|cluster) '([^']+_dbt_deploy)'", error
+        )
+        if missing and missing.groups() not in before:
+            continue
         raise AssertionError(
             f"Previously successful query failed after promotion: {error[:500]} ({sql[:200]})"
         )
@@ -422,8 +461,12 @@ def qualify(
         setup = prepare_workload(c, workload, path, factor_initial_data, verbose=False)
         with _connect(c) as conn:
             seeded = seed_catalog(conn, scale, slow_seed_ddl, setup["create_seconds"])
+            namespaces = set(conn.execute("""
+                SELECT 'schema', name FROM mz_schemas
+                UNION ALL SELECT 'cluster', name FROM mz_clusters
+            """))
         _check_coordinator(c, "materialized")
-        c.kill("materialized")
+        _kill_for_restart(c)
 
     # Restart under a different service name so the promoted generation owns
     # the materialized endpoint used by query replay and webhook ingestion.
@@ -446,7 +489,7 @@ def qualify(
             with continuous_workload(c, workload) as (stop, stats):
                 _monitor(c, conn, stop, stats, runtime)
             # Exiting continuous_workload waits for in-flight queries to finish.
-            check_query_errors(stats["queries"])
+            check_query_errors(stats["queries"], namespaces)
     assert (
         not slow_seed_ddl
     ), f"{len(slow_seed_ddl)} slow seed statements. First: {slow_seed_ddl[0]}"
