@@ -180,12 +180,24 @@ bin/mzcompose --find workload-replay run stats [files]
 
 #### Large upgrade workflow
 
-Release qualification runs `large-upgrade` on four dedicated 192 GB agents,
-one per capture after filtering out `settings.scale_data: false` as in Long
-Workload Replay. Keep the step's `parallelism` in sync with that count when
-updating the capture pin. Each job uses `--factor-initial-data=10` on top of
-its capture's multiplier and replays it on the previous published minor release.
-For the capture with a 0.01 multiplier this loads 10% of the recorded volume.
+Release qualification runs `aws-workload-replay` in the Terraform composition.
+It selects the large, scalable capture from the pinned workload repository
+by metadata. It builds the catalog on the previous published minor release
+and loads synthetic data into private PostgreSQL and Kafka pods in EKS.
+The default `--factor-initial-data=10` multiplies the capture's 0.01 factor
+to load 10% of the recorded volume.
+
+To try a short upgrade, authenticate to the scratch account and install the
+AWS CLI, Terraform, Helm and kubectl. Set `TAG` to a published release.
+
+```bash
+AWS_PROFILE=scratch bin/mzcompose --find terraform run aws-workload-replay --smoke --tag "$TAG"
+```
+
+`--smoke` selects a small capture, reduces the generated catalog and input
+volume and runs three minutes of replay. The workflow uses the `replay`
+Terraform workspace and destroys the deployment on exit. To clean up after
+an interrupted local run, use the same command with `--no-setup --no-test`.
 
 The workflow adds 27,000 items and 27 million rows, reusing view queries from
 the live catalog. It distributes them across enough clusters to reach at least
@@ -209,7 +221,7 @@ A missing `_dbt_deploy` schema or cluster is tolerated only if it was already
 absent on the previous release. The provisional limits in
 `misc/python/materialize/workload_replay/qualification.py` cover restart,
 catch-up, promotion, individual DDL statements and coordinator messages.
-For slow DDL the workflow logs average read and write IOPS per host device
+For slow DDL the workflow logs average read and write IOPS on the replay client
 over the statement. A completed seed statement over budget on the previous
 release fails the job after replay so the candidate still gets measured.
 SQL errors and slow DDL during the upgrade and replay fail immediately.
@@ -219,7 +231,7 @@ The workflow samples resident memory for environmentd and each of
 hour of warmup and compares median usage in the second and last hours. It
 fails if growth exceeds both 256 MiB and 20% of the baseline.
 
-Locally, the workflow runs all matching captures sequentially. For a smoke test,
+The local Docker workflow `large-upgrade` runs matching captures sequentially. For a smoke test,
 choose one small capture with views, queries and ongoing ingestion.
 `--scale` controls the generated catalog and cluster and replica targets.
 `--factor-initial-data` defaults to 1 locally and controls the captured data.

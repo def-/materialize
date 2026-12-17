@@ -15,8 +15,9 @@ import re
 import statistics
 import subprocess
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import partial
 from itertools import cycle
 from threading import Event
@@ -57,7 +58,9 @@ MESSAGE_SECONDS = 8
 MEMORY_GROWTH_MIB = 256
 
 
-def _connect(c: Composition, service: str = "materialized") -> psycopg.Connection:
+def catalog_connection(
+    c: Composition, service: str = "materialized"
+) -> psycopg.Connection:
     return c.sql_connection(
         service=service,
         user="mz_system",
@@ -70,7 +73,7 @@ def _connect(c: Composition, service: str = "materialized") -> psycopg.Connectio
 
 
 @contextmanager
-def _timed(operation: str, limit: int) -> Generator[None]:
+def timed(operation: str, limit: int) -> Generator[None]:
     start = time.monotonic()
     yield
     elapsed = time.monotonic() - start
@@ -149,6 +152,7 @@ def seed_catalog(
     scale: float,
     slow_seed_ddl: list[str],
     create_seconds: dict[str, float],
+    replica_size: str = "bootstrap",
 ) -> dict[str, int]:
     """Expand the captured catalog and return the resulting user object counts."""
     initial = _catalog_sizes(conn)
@@ -161,7 +165,7 @@ def seed_catalog(
         cluster = f"replay_compute_{i}"
         # Both generations run concurrently. Omit introspection on added clusters.
         ddl(
-            f"CREATE CLUSTER {cluster} SIZE 'bootstrap', REPLICATION FACTOR {replicas}, "
+            f"CREATE CLUSTER {cluster} SIZE '{replica_size}', REPLICATION FACTOR {replicas}, "
             "INTROSPECTION INTERVAL '0s'",
         )
         ddl(f"CREATE ROLE replay_reader_{i}")
@@ -219,7 +223,7 @@ def check_messages(metrics: str, service: str) -> None:
         ), f"{service}: {slow:g} {kind} messages took over {MESSAGE_SECONDS}s"
 
 
-def _check_coordinator(c: Composition, service: str) -> None:
+def check_coordinator(c: Composition, service: str) -> None:
     with requests.get(
         f"http://127.0.0.1:{c.port(service, 6878)}/metrics", timeout=30, stream=True
     ) as response:
@@ -277,13 +281,16 @@ def _kill_for_restart(c: Composition) -> None:
     assert oom == "false", "Materialized was OOM killed before restart"
 
 
-def _upgrade(c: Composition) -> None:
+@contextmanager
+def upgrade_churn(c: Composition, service: str) -> Generator[Event]:
+    """Keep DDL running until promotion fences the old leader."""
+
     stop = Event()
     promoting = Event()
 
     def churn() -> int:
         cycles = 0
-        with _connect(c, "mz_old") as conn:
+        with catalog_connection(c, service) as conn:
             try:
                 while not stop.is_set():
                     _churn(conn, upgrading=True)
@@ -298,24 +305,29 @@ def _upgrade(c: Composition) -> None:
     thread = PropagatingThread(target=churn, name="ddl")
     thread.start()
     try:
-        with _timed("Catch-up", CATCHUP_SECONDS):
-            c.up("materialized", wait=False, max_tries=1)
-            c.await_mz_deployment_status(
-                DeploymentStatus.READY_TO_PROMOTE, timeout=CATCHUP_SECONDS
-            )
-        _check_coordinator(c, "mz_old")
-        _check_coordinator(c, "materialized")
-        with _timed("Promotion", PROMOTION_SECONDS):
-            promoting.set()
-            c.promote_mz(retire_mz_service=None)
-            c.await_mz_deployment_status(
-                DeploymentStatus.IS_LEADER, timeout=PROMOTION_SECONDS
-            )
+        yield promoting
     finally:
         stop.set()
         cycles = thread.join()
     print(f"Completed {cycles} DDL cycles during upgrade")
     assert cycles, "No DDL completed during upgrade"
+
+
+def _upgrade(c: Composition) -> None:
+    with upgrade_churn(c, "mz_old") as promoting:
+        with timed("Catch-up", CATCHUP_SECONDS):
+            c.up("materialized", wait=False, max_tries=1)
+            c.await_mz_deployment_status(
+                DeploymentStatus.READY_TO_PROMOTE, timeout=CATCHUP_SECONDS
+            )
+        check_coordinator(c, "mz_old")
+        check_coordinator(c, "materialized")
+        with timed("Promotion", PROMOTION_SECONDS):
+            promoting.set()
+            c.promote_mz(retire_mz_service=None)
+            c.await_mz_deployment_status(
+                DeploymentStatus.IS_LEADER, timeout=PROMOTION_SECONDS
+            )
     c.kill_fenced_mz("mz_old")
 
 
@@ -349,12 +361,42 @@ def check_query_errors(
         )
 
 
+MemoryReader = Callable[[dict[str, str]], dict[str, float]]
+
+
+def _docker_memory(c: Composition, replicas: dict[str, str]) -> dict[str, float]:
+    processes = c.exec(
+        "materialized",
+        "ps",
+        "-ww",
+        "-C",
+        "environmentd,clusterd",
+        "-o",
+        "rss=,comm=,args=",
+        capture=True,
+        silent=True,
+    ).stdout
+    memory: dict[str, float] = {}
+    for line in processes.splitlines():
+        rss, command, args = line.split(maxsplit=2)
+        if command == "environmentd":
+            name = command
+        else:
+            match = re.search(r"cluster-s\d+-replica-s\d+\b", args)
+            if not match or match[0] not in replicas:
+                continue
+            name = replicas[match[0]]
+        memory[name] = memory.get(name, 0) + int(rss) / 1024
+    return memory
+
+
 def _monitor(
     c: Composition,
     conn: psycopg.Connection,
     stop: Event,
     stats: dict[str, Any],
     runtime: int,
+    read_memory: MemoryReader,
 ) -> None:
     replicas = {
         f"cluster-{cluster}-replica-{replica}": name
@@ -376,29 +418,8 @@ def _monitor(
     checkpoint = min(3600, runtime)
     queries = ingestions = 0
     while True:
-        _check_coordinator(c, "materialized")
-        processes = c.exec(
-            "materialized",
-            "ps",
-            "-ww",
-            "-C",
-            "environmentd,clusterd",
-            "-o",
-            "rss=,comm=,args=",
-            capture=True,
-            silent=True,
-        ).stdout
-        memory: dict[str, float] = {}
-        for line in processes.splitlines():
-            rss, command, args = line.split(maxsplit=2)
-            if command == "environmentd":
-                name = command
-            else:
-                match = re.search(r"cluster-s\d+-replica-s\d+\b", args)
-                if not match or match[0] not in replicas:
-                    continue
-                name = replicas[match[0]]
-            memory[name] = memory.get(name, 0) + int(rss) / 1024
+        check_coordinator(c, "materialized")
+        memory = read_memory(replicas)
         for name, series in samples.items():
             assert name in memory, f"No RSS sample for {name}"
             series.append(memory[name])
@@ -421,6 +442,76 @@ def _monitor(
             raise RuntimeError("Replay stopped early")
     for name, series in samples.items():
         check_memory(name, series)
+
+
+@dataclass
+class Catalog:
+    sizes: dict[str, int]
+    namespaces: set[tuple[str, str]]
+    slow_ddl: list[str]
+
+
+def prepare_catalog(
+    c: Composition,
+    workload: dict[str, Any],
+    path: pathlib.Path | None,
+    factor_initial_data: float,
+    scale: float,
+    *,
+    external: bool = False,
+) -> Catalog:
+    # A slow statement on the previous release should still let us measure the
+    # candidate's startup and memory use. Failed statements abort immediately.
+    slow_seed_ddl: list[str] = []
+    setup = prepare_workload(
+        c, workload, path, factor_initial_data, verbose=False, external=external
+    )
+    with catalog_connection(c) as conn:
+        seeded = seed_catalog(
+            conn,
+            scale,
+            slow_seed_ddl,
+            setup["create_seconds"],
+            "25cc" if external else "bootstrap",
+        )
+        namespaces = set(conn.execute("""
+            SELECT 'schema', name FROM mz_schemas
+            UNION ALL SELECT 'cluster', name FROM mz_clusters
+        """))
+    check_coordinator(c, "materialized")
+    return Catalog(seeded, namespaces, slow_seed_ddl)
+
+
+def replay_promoted(
+    c: Composition,
+    workload: dict[str, Any],
+    runtime: int,
+    catalog: Catalog,
+    read_memory: MemoryReader | None = None,
+) -> None:
+    with catalog_connection(c) as conn:
+        # Fencing can interrupt a churn cycle between any two statements.
+        _ddl(conn, "DROP SCHEMA IF EXISTS replay_scale.pending")
+        if conn.execute(
+            "SELECT 1 FROM mz_clusters WHERE name = 'replay_green'"
+        ).fetchone():
+            _ddl(conn, "ALTER CLUSTER replay_green RENAME TO replay_compute_0")
+        promoted = _catalog_sizes(conn)
+        assert (
+            catalog.sizes == promoted
+        ), f"Catalog changed from {catalog.sizes} to {promoted}"
+        print("Starting post-upgrade replay")
+        with continuous_workload(
+            c, workload, collect_docker_stats=read_memory is None
+        ) as (stop, stats):
+            _monitor(
+                c, conn, stop, stats, runtime, read_memory or partial(_docker_memory, c)
+            )
+        # Exiting continuous_workload waits for in-flight queries to finish.
+        check_query_errors(stats["queries"], catalog.namespaces)
+    assert (
+        not catalog.slow_ddl
+    ), f"{len(catalog.slow_ddl)} slow seed statements. First: {catalog.slow_ddl[0]}"
 
 
 def qualify(
@@ -453,19 +544,9 @@ def qualify(
             healthcheck=None if previous else LEADER_STATUS_HEALTHCHECK,
         )
 
-    # A slow statement on the previous release should still let us measure the
-    # candidate's startup and memory use. Failed statements abort immediately.
-    slow_seed_ddl: list[str] = []
     c.down(destroy_volumes=True, sanity_restart_mz=False)
     with c.override(generation("materialized", previous=True)):
-        setup = prepare_workload(c, workload, path, factor_initial_data, verbose=False)
-        with _connect(c) as conn:
-            seeded = seed_catalog(conn, scale, slow_seed_ddl, setup["create_seconds"])
-            namespaces = set(conn.execute("""
-                SELECT 'schema', name FROM mz_schemas
-                UNION ALL SELECT 'cluster', name FROM mz_clusters
-            """))
-        _check_coordinator(c, "materialized")
+        catalog = prepare_catalog(c, workload, path, factor_initial_data, scale)
         _kill_for_restart(c)
 
     # Restart under a different service name so the promoted generation owns
@@ -473,23 +554,7 @@ def qualify(
     with c.override(
         generation("mz_old", previous=True), generation("materialized", previous=False)
     ):
-        with _timed("Restart", BOOT_SECONDS):
+        with timed("Restart", BOOT_SECONDS):
             c.up("mz_old", max_tries=1)
         _upgrade(c)
-        with _connect(c) as conn:
-            # Fencing can interrupt a churn cycle between any two statements.
-            _ddl(conn, "DROP SCHEMA IF EXISTS replay_scale.pending")
-            if conn.execute(
-                "SELECT 1 FROM mz_clusters WHERE name = 'replay_green'"
-            ).fetchone():
-                _ddl(conn, "ALTER CLUSTER replay_green RENAME TO replay_compute_0")
-            promoted = _catalog_sizes(conn)
-            assert seeded == promoted, f"Catalog changed from {seeded} to {promoted}"
-            print("Starting post-upgrade replay")
-            with continuous_workload(c, workload) as (stop, stats):
-                _monitor(c, conn, stop, stats, runtime)
-            # Exiting continuous_workload waits for in-flight queries to finish.
-            check_query_errors(stats["queries"], namespaces)
-    assert (
-        not slow_seed_ddl
-    ), f"{len(slow_seed_ddl)} slow seed statements. First: {slow_seed_ddl[0]}"
+        replay_promoted(c, workload, runtime, catalog)
