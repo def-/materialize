@@ -45,7 +45,7 @@ steps:
         command: bin/ci-builder run min bin/pyactivate -m ci.test.dev_tag
         inputs: ["*"]
         depends_on: [build-x86_64, build-aarch64]
-        if: build.tag == ""
+        if: build.source == "ui" || build.source == "schedule" || build.source == "api"
         timeout_in_minutes: 20
         agents:
           queue: linux-aarch64-small
